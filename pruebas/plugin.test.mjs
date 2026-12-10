@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const raiz = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dibu = path.resolve(process.env.DIBU_DIR || path.join(raiz, "..", "dibu"));
 const dibuMyst = await import(path.join(raiz, "src", "dibu-myst.mjs"));
-const { default: plugin, transformarArbol, esParaDibujar, renderizar, leerTema, tipos } = dibuMyst;
+const { default: plugin, transformarArbol, esParaDibujar, renderizar, expandir, validar, leerTema, tipos } = dibuMyst;
 const directiva = plugin.directives[0];
 
 function vfileFalso(ruta = "/no/existe/pagina.md") {
@@ -172,6 +172,34 @@ test("dist/dibu-myst.mjs funciona solo, sin el repositorio dibu", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dibu-myst-dist-"));
   fs.copyFileSync(dist, path.join(dir, "dibu-myst.mjs"));
   const m = await import(path.join(dir, "dibu-myst.mjs"));
-  assert.ok(m.tipos().length >= 70);
+  assert.ok(m.tipos().length >= 79);
   assert.ok(m.renderizar("type: stack\nvalues: [1]").svg.startsWith("<svg"));
+});
+
+test("soporta namespaces, composición Fase 5, expandir, validar y modo estricto", () => {
+  const ts = tipos();
+  assert.ok(ts.length >= 79);
+  assert.ok(ts.includes("fault_tree"));
+  assert.ok(ts.includes("attack_tree"));
+  assert.ok(ts.includes("ics_zone"));
+
+  // Namespace dominio/tipo
+  const ns = renderizar("type: cs/stack\nvalues: [1, 2]");
+  assert.ok(ns.svg.startsWith("<svg"));
+
+  // Composición Fase 5: defaults + defs + $ref
+  const yaml = "defaults:\n  title: Compartido\ndefs:\n  vals: [10, 20]\nblocks:\n  - type: stack\n    values: { $ref: '#/defs/vals' }\n";
+  const exp = expandir(yaml);
+  assert.equal(exp.blocks[0].title, "Compartido");
+  assert.deepEqual(exp.blocks[0].values, [10, 20]);
+  assert.match(exp.name, /^estructura-[0-9a-f]{12}\.svg$/);
+
+  const val = validar(yaml);
+  assert.equal(val.blocks[0].type, "stack");
+
+  // Modo estricto falla si hay avisos de validación
+  const vf = vfileFalso();
+  const [err] = directiva.run({ body: "type: stack\nvalues: [1]\ncampo_desconocido: 123\n", options: { strict: true } }, vf);
+  assert.equal(err.type, "admonition");
+  assert.ok(vf.mensajes.some((m) => m.fatal && m.source === "dibu-myst:validate"));
 });

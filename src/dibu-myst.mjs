@@ -79,10 +79,26 @@ export function leerTema(texto) {
 
 /**
  * Dibuja el cuerpo de un bloque (uno o varios diagramas, apilados como en dibu sync-md).
- * Devuelve `{name, types, titles, svg}` o `{name, types, titles, error}`.
+ * Devuelve `{name, types, titles, svg}` o `{name, types, titles, error, line?, column?}`.
  */
 export function renderizar(cuerpo, theme = null) {
   return llamar("dibu_render_md_theme", JSON.stringify({ text: cuerpo, theme }));
+}
+
+/**
+ * Expande composición (`defaults`, `defs`, `$ref`, `extends`, `fromModel`) a bloques planos.
+ * Devuelve `{blocks, name, defs?}` o `{error, line?, column?}`.
+ */
+export function expandir(cuerpo) {
+  return llamar("dibu_expand", cuerpo);
+}
+
+/**
+ * Valida bloques contra el esquema e integridad referencial cruzada (`crossWarnings`).
+ * Devuelve `{blocks: [{type, warnings}], crossWarnings?}` o `{error, line?, column?}`.
+ */
+export function validar(cuerpo) {
+  return llamar("dibu_validate", cuerpo);
 }
 
 // ── Nodos ────────────────────────────────────────────────────────────────────────────────
@@ -130,11 +146,32 @@ function urlDe(r, theme, vfile) {
   return `diagramas/${nombre}`;
 }
 
-function reportar(vfile, mensaje, nodo) {
+function reportar(vfile, mensaje, nodo, { fatal = true, origen = "dibu-myst:render" } = {}) {
   if (!vfile?.message) return;
-  const m = vfile.message(mensaje, nodo?.position, "dibu-myst:render");
-  m.fatal = true;
+  const m = vfile.message(mensaje, nodo?.position, origen);
+  m.fatal = fatal;
   m.url = "https://ingcom-unrn.github.io/dibu/";
+}
+
+function esEstricto(opciones) {
+  if (opciones.strict !== undefined) return Boolean(opciones.strict);
+  const env = (process.env.DIBU_STRICT || "").trim().toLowerCase();
+  return env === "1" || env === "true" || env === "yes";
+}
+
+function validarYReportar(cuerpo, vfile, posicion, estricto) {
+  if (!vfile?.message && !estricto) return [];
+  const res = validar(cuerpo);
+  if (res.error) return [];
+  const avisos = [];
+  for (const b of res.blocks || []) {
+    for (const w of b.warnings || []) avisos.push(`[${b.type}] ${w}`);
+  }
+  for (const cw of res.crossWarnings || []) avisos.push(cw);
+  for (const aviso of avisos) {
+    reportar(vfile, `dibu: ${aviso}`, { position: posicion }, { fatal: estricto, origen: "dibu-myst:validate" });
+  }
+  return avisos;
 }
 
 /** Un nodo que muestra el error en la página, en vez del diagrama. */
@@ -152,15 +189,21 @@ function nodoError(cuerpo, mensaje) {
 
 /**
  * Dibuja `cuerpo` y devuelve el nodo imagen (o un nodo de error, además de reportarlo).
- * `opciones`: theme, width, align, alt.
+ * `opciones`: theme, width, align, alt, strict.
  */
 export function nodoDiagrama(cuerpo, opciones = {}, vfile, posicion) {
   const theme = opciones.theme !== undefined && opciones.theme !== null ? opciones.theme : temaPorOmision();
   const r = renderizar(cuerpo, theme);
   if (r.error || !r.svg) {
-    const mensaje = `dibu: ${r.error || "el bloque no produjo ningún diagrama"}`;
+    const ubic = r.line ? ` (línea ${r.line}${r.column ? `, col ${r.column}` : ""})` : "";
+    const mensaje = `dibu: ${r.error || "el bloque no produjo ningún diagrama"}${ubic}`;
     reportar(vfile, mensaje, { position: posicion });
     return nodoError(cuerpo, mensaje);
+  }
+  const estricto = esEstricto(opciones);
+  const avisos = validarYReportar(cuerpo, vfile, posicion, estricto);
+  if (estricto && avisos.length) {
+    return nodoError(cuerpo, `dibu (modo estricto): ${avisos.join("; ")}`);
   }
   const nodo = { type: "image", url: urlDe(r, theme, vfile), alt: opciones.alt || textoAlternativo(r) };
   if (opciones.width) nodo.width = opciones.width;
@@ -235,6 +278,7 @@ const directiva = {
     caption: { type: String, doc: "Epígrafe; convierte el diagrama en una figura numerada." },
     label: { type: String, doc: "Etiqueta para referenciar la figura." },
     class: { type: String, doc: "Clases CSS de la imagen." },
+    strict: { type: Boolean, doc: "Si es verdadero, los avisos de esquema/integridad cruzada fallan la compilación." },
   },
   body: { type: String, doc: "Los bloques, en YAML o JSON." },
   run(data, vfile, ctx) {
@@ -258,7 +302,12 @@ const directiva = {
       reportar(vfile, mensaje, data.node);
       return [nodoError(cuerpo, mensaje)];
     }
-    const imagen = nodoDiagrama(cuerpo, { theme, width: o.width, align: o.align, alt: o.alt }, vfile, data.node?.position);
+    const imagen = nodoDiagrama(
+      cuerpo,
+      { theme, width: o.width, align: o.align, alt: o.alt, strict: o.strict },
+      vfile,
+      data.node?.position,
+    );
     if (o.class && imagen.type === "image") imagen.class = o.class;
     if (!o.caption && !o.label) return [imagen];
     const figura = { type: "container", kind: "figure", children: [imagen] };
