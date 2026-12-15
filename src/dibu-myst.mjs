@@ -162,7 +162,11 @@ function esEstricto(opciones) {
 function validarYReportar(cuerpo, vfile, posicion, estricto) {
   if (!vfile?.message && !estricto) return [];
   const res = validar(cuerpo);
-  if (res.error) return [];
+  if (res.error) {
+    // Un bloque que dibuja pero no valida: se reporta, no se traga.
+    reportar(vfile, `dibu (validación): ${res.error}`, { position: posicion }, { fatal: estricto, origen: "dibu-myst:validate" });
+    return [];
+  }
   const avisos = [];
   for (const b of res.blocks || []) {
     for (const w of b.warnings || []) avisos.push(`[${b.type}] ${w}`);
@@ -188,6 +192,43 @@ function nodoError(cuerpo, mensaje) {
 }
 
 /**
+ * La línea del Markdown que corresponde a una línea del cuerpo. El cuerpo de una valla empieza
+ * en la línea siguiente a la valla; el de una directiva, después de sus opciones (se busca su
+ * primera línea a partir de la directiva). Devuelve `null` si no se puede saber.
+ */
+function lineaEnMarkdown(linea, cuerpo, vfile, posicion) {
+  const ini = posicion?.start?.line;
+  const lineas = lineasDe(vfile);
+  if (!ini || !lineas) return null;
+  const primera = (cuerpo.split(/\r?\n/).find((l) => l.trim() !== "") ?? "").trim();
+  const k = lineas.findIndex((l, i) => i >= ini - 1 && i < ini + 60 && l.trim() === primera);
+  // k es el índice (0-based) de la primera línea del cuerpo: su número es k + 1.
+  return k >= 0 ? k + linea : ini + linea;
+}
+
+/** Un mensaje que dice qué bloque falla (si hay varios) y en qué línea del Markdown. */
+export function mensajeDeError(r, cuerpo, vfile, posicion, externo = false) {
+  const partes = [];
+  if (r.bloques > 1 && r.bloque) partes.push(`bloque ${r.bloque} de ${r.bloques}${r.tipo ? ` (${r.tipo})` : ""}`);
+  let ubic = "";
+  if (r.line) {
+    const abs = externo ? null : lineaEnMarkdown(r.line, cuerpo, vfile, posicion);
+    const col = r.column ? `, col ${r.column}` : "";
+    ubic = abs ? ` (línea ${abs}${col})` : ` (línea ${r.line} del bloque${col})`;
+  }
+  const cabecera = partes.length ? `dibu: ${partes.join(", ")}: ` : "dibu: ";
+  return `${cabecera}${r.error || "el bloque no produjo ningún diagrama"}${ubic}`;
+}
+
+/** Las líneas del cuerpo alrededor del error, para mostrarlas en la página. */
+function extractoDelError(cuerpo, linea) {
+  if (!linea) return cuerpo;
+  const todas = cuerpo.split(/\r?\n/);
+  const ini = Math.max(0, linea - 4);
+  return todas.slice(ini, linea + 3).join("\n");
+}
+
+/**
  * Dibuja `cuerpo` y devuelve el nodo imagen (o un nodo de error, además de reportarlo).
  * `opciones`: theme, width, align, alt, strict.
  */
@@ -195,10 +236,9 @@ export function nodoDiagrama(cuerpo, opciones = {}, vfile, posicion) {
   const theme = opciones.theme !== undefined && opciones.theme !== null ? opciones.theme : temaPorOmision();
   const r = renderizar(cuerpo, theme);
   if (r.error || !r.svg) {
-    const ubic = r.line ? ` (línea ${r.line}${r.column ? `, col ${r.column}` : ""})` : "";
-    const mensaje = `dibu: ${r.error || "el bloque no produjo ningún diagrama"}${ubic}`;
+    const mensaje = mensajeDeError(r, cuerpo, vfile, posicion, opciones.externo);
     reportar(vfile, mensaje, { position: posicion });
-    return nodoError(cuerpo, mensaje);
+    return nodoError(extractoDelError(cuerpo, r.line), mensaje);
   }
   const estricto = esEstricto(opciones);
   const avisos = validarYReportar(cuerpo, vfile, posicion, estricto);
@@ -304,7 +344,7 @@ const directiva = {
     }
     const imagen = nodoDiagrama(
       cuerpo,
-      { theme, width: o.width, align: o.align, alt: o.alt, strict: o.strict },
+      { theme, width: o.width, align: o.align, alt: o.alt, strict: o.strict, externo: Boolean(data.arg) },
       vfile,
       data.node?.position,
     );

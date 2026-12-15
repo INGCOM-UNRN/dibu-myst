@@ -83,6 +83,27 @@ test("un bloque inválido se reporta como error y se muestra en la página", () 
   assert.match(vf.mensajes[0].reason, /^dibu: /);
 });
 
+test("un error dice qué bloque falla y en qué línea del Markdown está", () => {
+  // El bloque 2 de 2 falla en su línea 3; la valla está en la línea 4 del Markdown, así que es la 7.
+  const md = "# Título\n\nTexto\n```estructura\n- type: array\n  values: [1]\n- type: no_existe\n```\n";
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dibu-myst-"));
+  const ruta = path.join(dir, "pagina.md");
+  fs.writeFileSync(ruta, md);
+  try {
+    const arbol = raizMdast(codigo("estructura", "- type: array\n  values: [1]\n- type: no_existe\n", 4));
+    const vf = vfileFalso(ruta);
+    transformarArbol(arbol, vf);
+    assert.equal(vf.mensajes.length, 1);
+    assert.match(vf.mensajes[0].reason, /bloque 2 de 2 \(no_existe\)/);
+    assert.match(vf.mensajes[0].reason, /\(línea 7/);
+    const n = arbol.children[0].children[0];
+    assert.equal(n.type, "admonition");
+    assert.match(n.children[1].children[0].value, /línea 7/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("themes: por nombre, JSON, por variable de entorno y por bloque", () => {
   assert.equal(leerTema(" dark "), "dark");
   assert.deepEqual(leerTema('{"extends": "color"}'), { extends: "color" });
