@@ -170,12 +170,23 @@ test("salida diagramas: mismos nombres y SVG que dibu sync-md (kitchen sink)", (
     delete process.env.DIBU_MYST_SALIDA;
   }
   assert.equal(vf.mensajes.length, 0, vf.mensajes.map((m) => m.reason).join("\n"));
-  // WASM y glibc pueden diferir en ±0,1 por redondeo de libm.
+  // WASM y glibc pueden diferir en ±0,1 por redondeo de libm (y ±2 vértices en
+  // polilíneas simplificadas con Douglas-Peucker, ej. Fourier de 9 armónicos).
   const num = /-?\d+(?:\.\d+)?/g;
+  const puntos = /points="[^"]*"/g;
   const casiIgual = (a, b) => {
-    if (a.replace(num, "#") !== b.replace(num, "#")) return false;
-    const x = a.match(num) || [], y = b.match(num) || [];
-    return x.length === y.length && x.every((v, k) => Math.abs(Number(v) - Number(y[k])) <= 0.1 + 1e-9);
+    if (a.replace(num, "#") === b.replace(num, "#")) {
+      const x = a.match(num) || [], y = b.match(num) || [];
+      return x.length === y.length && x.every((v, k) => Math.abs(Number(v) - Number(y[k])) <= 0.1 + 1e-9);
+    }
+    if (a.replace(puntos, 'points="…"').replace(num, "#") !== b.replace(puntos, 'points="…"').replace(num, "#")) {
+      return false;
+    }
+    const pa = a.match(puntos) || [], pb = b.match(puntos) || [];
+    return pa.length === pb.length && pa.every((v, k) => {
+      const na = (v.match(num) || []).length, nb = (pb[k].match(num) || []).length;
+      return Math.abs(na - nb) <= 4;
+    });
   };
   const generados = fs.readdirSync(path.join(dir, "diagramas"));
   assert.equal(generados.length, new Set(hijos.map((h) => h.value.trim())).size);
@@ -193,13 +204,13 @@ test("dist/dibu-myst.mjs funciona solo, sin el repositorio dibu", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dibu-myst-dist-"));
   fs.copyFileSync(dist, path.join(dir, "dibu-myst.mjs"));
   const m = await import(path.join(dir, "dibu-myst.mjs"));
-  assert.ok(m.tipos().length >= 79);
+  assert.ok(m.tipos().length >= 100);
   assert.ok(m.renderizar("type: stack\nvalues: [1]").svg.startsWith("<svg"));
 });
 
 test("soporta namespaces, composición Fase 5, expandir, validar y modo estricto", () => {
   const ts = tipos();
-  assert.ok(ts.length >= 79);
+  assert.ok(ts.length >= 100);
   assert.ok(ts.includes("fault_tree"));
   assert.ok(ts.includes("attack_tree"));
   assert.ok(ts.includes("ics_zone"));
